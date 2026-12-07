@@ -111,12 +111,24 @@ function extractOtpFromInbox(email: string): string {
 async function main() {
   console.log(`\n${BOLD}${CYAN}=== WEALTHIQ EMAIL OTP & PIN RESET AUTOMATED SUITE ===${RESET}\n`);
 
+  process.env.NODE_ENV = "test";
   process.env.VITEST = "true";
   const serverMod = await import("./server");
   const app = serverMod.app;
+  const store = serverMod.accountStore;
 
-  const REGISTERED_EMAIL = "ofentsebatlang@gmail.com";
-  const UNKNOWN_EMAIL = "unregistered.stranger@example.com";
+  const ts = Date.now();
+  const REGISTERED_EMAIL = `otp.isolated.${ts}@wealthiq-test.co.za`;
+  const UNKNOWN_EMAIL = `unregistered.stranger.${ts}@example.com`;
+
+  // Create an isolated ephemeral user for this OTP test run
+  const reg = await invokeApp(app, "POST", "/api/auth/register", {
+    userName: `OTP Test User ${ts}`,
+    userEmail: REGISTERED_EMAIL,
+    userPin: "1234",
+    startingBalance: 5000,
+  });
+  assert(reg.status === 200, `Failed to seed ephemeral OTP test account: ${reg.status}`);
 
   // 1) Requesting an OTP and verifying with the correct code succeeds + sets new PIN with single-use resetToken
   await runTest("1. Requesting an OTP and verifying with the correct 6-digit code succeeds & resets PIN", async () => {
@@ -150,22 +162,21 @@ async function main() {
     assert(setPinRes.status === 200, `Expected 200 on set-pin, got ${setPinRes.status}`);
     assert(setPinRes.body.ok === true, "Expected ok: true on set-pin");
 
-    // Verify the new PIN works on /api/verify-pin
-    const loginRes = await invokeApp(app, "POST", "/api/verify-pin", { pin: "4321" });
+    // Verify the new PIN works on /api/verify-pin with identifier
+    const loginRes = await invokeApp(app, "POST", "/api/verify-pin", {
+      identifier: REGISTERED_EMAIL,
+      pin: "4321",
+    });
     assert(loginRes.status === 200 && loginRes.body.valid === true, "Expected new PIN 4321 to authenticate");
+    assert(typeof loginRes.body.token === "string", "Expected signed Bearer token on login");
 
-    // Restore PIN back to 1234 for other tests
-    clearOtpStoreForTesting();
-    await invokeApp(app, "POST", "/api/pin-reset/request-otp", { email: REGISTERED_EMAIL });
-    const restoreCode = extractOtpFromInbox(REGISTERED_EMAIL);
-    const restoreVer = await invokeApp(app, "POST", "/api/pin-reset/verify-otp", {
-      email: REGISTERED_EMAIL,
-      otp: restoreCode,
+    // Verify old PIN no longer authenticates
+    const oldLoginRes = await invokeApp(app, "POST", "/api/verify-pin", {
+      identifier: REGISTERED_EMAIL,
+      pin: "1234",
     });
-    await invokeApp(app, "POST", "/api/pin-reset/set-pin", {
-      resetToken: restoreVer.body.resetToken,
-      newPin: "1234",
-    });
+    assert(oldLoginRes.status === 401, "Old PIN 1234 must be rejected after reset");
+    store.clearLockoutForUser(REGISTERED_EMAIL);
   });
 
   // 2) Verifying with a wrong code fails and decrements attemptsLeft
@@ -412,8 +423,10 @@ async function main() {
     assert(unknownEmailSent === null, "Must NOT send an email for an unregistered address");
   });
 
-  // Clean up test artifacts so normal user flow starts fresh
+  // Clean up ephemeral test account and OTP store artifacts
+  store.deleteAccountForTesting(REGISTERED_EMAIL);
   clearOtpStoreForTesting();
+  clearTestInbox();
 
   const passedCount = results.filter((r) => r.passed).length;
   console.log(`\n${BOLD}OTP Test Summary: ${passedCount}/${results.length} passed${RESET}\n`);

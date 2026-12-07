@@ -20,6 +20,7 @@ import {
   BookOpen
 } from "lucide-react";
 import { Transaction } from "../types";
+import { authFetch } from "../utils/authClient";
 
 interface DashboardTabProps {
   transactions: Transaction[];
@@ -65,7 +66,7 @@ export default function DashboardTab({
     }
     setLoadingInsights(true);
     try {
-      const response = await fetch("/api/gemini/insights", {
+      const response = await authFetch("/api/gemini/insights", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

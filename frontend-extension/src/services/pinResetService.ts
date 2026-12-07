@@ -446,8 +446,13 @@ export async function handleRequestOtp(params: {
       amount: 0,
       transactionDescription: "Security OTP Verification Dispatch",
       attachments: [],
-      deliveryStatus: "Delivered",
-      gatewayResponse: `250 OK: Security OTP dispatched via ${emailResult.mode} to ${masked}`,
+      deliveryStatus: emailResult.liveSmtpDelivered
+        ? "Delivered (Live SMTP)"
+        : `Fallback Record (${emailResult.mode} — Not Live SMTP)`,
+      liveSmtpDelivered: emailResult.liveSmtpDelivered,
+      gatewayResponse: emailResult.liveSmtpDelivered
+        ? `250 OK: Security OTP delivered via live SMTP to ${masked}`
+        : `LOCAL FALLBACK (${emailResult.mode}): Security OTP recorded without live external SMTP`,
     });
   }
 
@@ -467,7 +472,11 @@ export async function handleRequestOtp(params: {
     maskedEmail: masked,
     resendCooldownSeconds: Math.floor(RESEND_COOLDOWN_MS / 1000),
     deliveryMode: isMailtoDemo ? "mailto" : "email",
-    message: "Security OTP verification code dispatched to your registered email address.",
+    transportMode: emailResult.mode,
+    liveSmtpDelivered: emailResult.liveSmtpDelivered,
+    message: emailResult.liveSmtpDelivered
+      ? "Security OTP verification code delivered to your registered email address via SMTP."
+      : `Security OTP verification code generated (${emailResult.mode} local fallback transport).`,
   };
 
   if (isMailtoDemo && demoMailtoPayload) {

@@ -168,7 +168,7 @@ export default function SavingsTab({
       }
     }
 
-    // Execute transfer after optionally verifying biometrics if amount >= R2,000
+    // Execute transfer after verifying step-up authentication if amount >= R5,000 (FR-04 / BR-04)
     const executeTransfer = () => {
       onTransferBetweenAccounts(transferFrom, transferTo, amount);
       setTransferSuccess(`Successfully transferred R${amount.toLocaleString("en-ZA")}! Your balances have been updated instantly.`);

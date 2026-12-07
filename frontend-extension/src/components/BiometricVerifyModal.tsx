@@ -18,6 +18,7 @@ import {
   FaceBoundingBox,
   FaceTrackResult
 } from "../utils/faceMatcher";
+import { authFetch } from "../utils/authClient";
 import CircularFaceScanner from "./CircularFaceScanner";
 
 interface BiometricVerifyModalProps {
@@ -238,15 +239,29 @@ export default function BiometricVerifyModal({
     };
   }, [isPinVerified, cameraActive, capturedPhoto, isValidating, success, hasFailed, userName, enrolledFacePhoto]);
 
-  // Handle PIN submissions
-  const submitPin = (pinToTest: string) => {
+  // Handle PIN submissions strictly via server-side HMAC verification (zero client-side PIN comparison)
+  const submitPin = async (pinToTest: string) => {
     setPinError("");
-    const validPins = [userPin, "1234"].filter(Boolean);
-    if (validPins.includes(pinToTest)) {
-      setIsPinVerified(true);
-      startVerificationCamera();
-    } else {
-      setPinError("Incorrect 4-digit Remote PIN. Please try again.");
+    if (!/^\d{4}$/.test(pinToTest.trim())) {
+      setPinError("Please enter your 4-digit Remote PIN.");
+      return;
+    }
+    try {
+      const res = await authFetch("/api/auth/verify-step-up", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: pinToTest.trim(), action: title }),
+      });
+      const data = await res.json();
+      if (res.ok && data.valid) {
+        setIsPinVerified(true);
+        startVerificationCamera();
+        return;
+      }
+      setPinError(data.message || "Incorrect 4-digit Remote PIN. Please try again.");
+      setPinInput("");
+    } catch {
+      setPinError("Unable to reach security server to verify PIN. Please try again.");
       setPinInput("");
     }
   };

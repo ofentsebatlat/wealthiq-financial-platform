@@ -177,8 +177,8 @@ export default function VirtualCardsTab({
       setAmount(0);
     };
 
-    // Huge transaction protection (R2000 or more)
-    if (amount >= 2000) {
+    // High-value transaction protection (unified R5,000 threshold per FR-04 / BR-04)
+    if (amount >= 5000) {
       onRequestBiometricVerification(
         `Authorize R${amount.toLocaleString("en-ZA")} payment to ${merchant}`,
         processPayment

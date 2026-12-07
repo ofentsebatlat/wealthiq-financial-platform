@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import { SIMULATED_TRANSACTIONS } from "./src/data/simulatedTransactions";
 import { clearOtpStoreForTesting } from "./src/services/pinResetService";
+import { clearTestInbox, getLatestTestInboxEmail } from "./src/services/emailService";
 
 const GREEN = "\x1b[32m";
 const RED = "\x1b[31m";
@@ -37,7 +38,7 @@ async function runTest(suite: string, name: string, fn: () => Promise<void> | vo
 }
 
 // In-Memory Express Invoker
-function invokeApp(app: any, method: string, url: string, body?: any): Promise<{ status: number; body: any; headers: any }> {
+function invokeApp(app: any, method: string, url: string, body?: any, token?: string): Promise<{ status: number; body: any; headers: any }> {
   return new Promise((resolve, reject) => {
     const socket = new Socket();
     const req = new http.IncomingMessage(socket) as any;
@@ -45,16 +46,19 @@ function invokeApp(app: any, method: string, url: string, body?: any): Promise<{
     req.url = url;
 
     let payload = "";
+    const authHeaders = token ? { authorization: `Bearer ${token}` } : {};
     if (body !== undefined) {
       payload = JSON.stringify(body);
       req.headers = {
         "content-type": "application/json",
         "content-length": Buffer.byteLength(payload).toString(),
-        host: "localhost"
+        host: "localhost",
+        ...authHeaders
       };
     } else {
       req.headers = {
-        host: "localhost"
+        host: "localhost",
+        ...authHeaders
       };
     }
 
@@ -238,162 +242,189 @@ async function testBackendEndpoints() {
   console.log(`\n${BOLD}${CYAN}=== SUITE 3: Backend Express APIs, Auth, OTP & Support ===${RESET}`);
 
   process.env.NODE_ENV = "test";
-  const { app } = await import("./server.ts");
+  process.env.VITEST = "true";
+  const { app, accountStore } = await import("./server.ts");
+
+  const ts = Date.now();
+  const testEmail = `brutal.user.${ts}@wealthiq-test.co.za`;
+  const testName = `Brutal User ${ts}`;
+  let userToken = "";
+  let adminToken = "";
   let activeOtpCode = "";
+  let issuedResetToken = "";
 
-  // 3.1 Health Check
-  await runTest("API:Health", "GET /api/health returns 200 and online status", async () => {
-    const res = await invokeApp(app, "GET", "/api/health");
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    assert(res.body.status === "ok", "Expected status ok");
-  });
-
-  // 3.2 Security Profile
-  await runTest("API:Profile", "GET /api/security-profile returns registered profile", async () => {
-    const res = await invokeApp(app, "GET", "/api/security-profile");
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    assert(!!res.body.userName, "Expected userName in security profile");
-  });
-
-  // 3.3 PIN Verification
-  await runTest("API:Auth", "POST /api/verify-pin returns authorized for valid PIN '1234'", async () => {
-    const res = await invokeApp(app, "POST", "/api/verify-pin", { pin: "1234" });
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    assert(res.body.valid === true, "Expected valid to be true");
-  });
-
-  await runTest("API:Auth", "POST /api/verify-pin rejects incorrect PIN '8888'", async () => {
-    const res = await invokeApp(app, "POST", "/api/verify-pin", { pin: "8888" });
-    assert(res.body.valid === false, "Expected valid to be false for wrong PIN");
-  });
-
-  await runTest("API:Auth", "POST /api/verify-pin returns 400 for empty PIN payload", async () => {
-    const res = await invokeApp(app, "POST", "/api/verify-pin", {});
-    assert(res.status === 400, `Expected 400 for empty PIN, got ${res.status}`);
-    assert(res.body.valid === false, "Expected valid to be false");
-  });
-
-  // 3.4 OTP Flow
-  await runTest("API:OTP", "POST /api/send-otp generates code and DOES NOT expose OTP in response body", async () => {
-    clearOtpStoreForTesting();
-    const res = await invokeApp(app, "POST", "/api/send-otp", { identifier: "1431289445", email: "ofentsebatlang@gmail.com" });
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    assert(res.body.success === true, "Expected send-otp success");
-    assert(!!res.body.maskedEmail, "Expected masked email");
-    assert(!!res.body.maskedPhone, "Expected masked phone");
-
-    // CRITICAL SECURITY ASSERTION
-    assert(res.body.otp === undefined, "CRITICAL: Plaintext OTP exposed in response body!");
-    assert(res.body.generatedOtp === undefined, "CRITICAL: Plaintext generatedOtp exposed!");
-
-    if (fs.existsSync("sent_emails.json")) {
-      const emails = JSON.parse(fs.readFileSync("sent_emails.json", "utf-8"));
-      const lastOtpEmail = emails.filter(
-        (e: any) => e.subject?.includes("Security OTP") || e.subject?.includes("WealthIQ security code")
-      )[0];
-      if (lastOtpEmail) {
-        const match = lastOtpEmail.subject?.match(/(\d{6})/) || lastOtpEmail.body?.match(/(\d{6})/);
-        if (match) activeOtpCode = match[1];
-      }
-    }
-  });
-
-  await runTest("API:OTP", "POST /api/verify-otp rejects invalid 6-digit code", async () => {
-    const res = await invokeApp(app, "POST", "/api/verify-otp", { otp: "000000", identifier: "1431289445" });
-    assert(res.status === 400, `Expected status 400 for bad OTP, got ${res.status}`);
-    assert(res.body.success === false, "Should fail on wrong OTP");
-  });
-
-  await runTest("API:OTP", "POST /api/verify-otp validates genuine code when provided", async () => {
-    if (!activeOtpCode) {
-      console.log(`    ${YELLOW}ℹ${RESET} Skipping live code verification (no file cache)`);
-      return;
-    }
-    const res = await invokeApp(app, "POST", "/api/verify-otp", { otp: activeOtpCode, identifier: "1431289445" });
-    assert(res.status === 200, `Expected 200 for correct OTP, got ${res.status}`);
-    assert(res.body.success === true, "Expected successful OTP verification");
-  });
-
-  // 3.5 Reset PIN
-  await runTest("API:ResetPIN", "POST /api/reset-pin enforces 4-digit numeric constraints", async () => {
-    const resShort = await invokeApp(app, "POST", "/api/reset-pin", { newPin: "12", identifier: "1431289445" });
-    assert(resShort.status === 400, `Expected 400 for short PIN, got ${resShort.status}`);
-
-    const resValid = await invokeApp(app, "POST", "/api/reset-pin", { newPin: "1234", identifier: "1431289445" });
-    assert(resValid.status === 200, `Expected 200 for valid 4-digit PIN, got ${resValid.status}`);
-    assert(resValid.body.success === true, "Expected success for valid PIN reset");
-  });
-
-  // 3.6 Admin Login & Management
-  await runTest("API:Admin", "GET /api/admin/users returns registered user list", async () => {
-    const res = await invokeApp(app, "GET", "/api/admin/users");
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    const users = res.body.users || res.body;
-    assert(Array.isArray(users), "Expected array of users");
-    assert(users.length > 0, "Users list should not be empty");
-  });
-
-  await runTest("API:Admin", "POST /api/admin/user-status successfully updates freeze status", async () => {
-    const res = await invokeApp(app, "POST", "/api/admin/user-status", {
-      userName: "Ofentse Batlang",
-      isFrozen: false
+  try {
+    // 3.1 Health Check
+    await runTest("API:Health", "GET /api/health returns 200, online status, and unified R5,000 step-up threshold", async () => {
+      const res = await invokeApp(app, "GET", "/api/health");
+      assert(res.status === 200, `Expected 200, got ${res.status}`);
+      assert(res.body.status === "ok", "Expected status ok");
+      assert(res.body.stepUpThreshold === 5000, `Expected stepUpThreshold 5000, got ${res.body.stepUpThreshold}`);
     });
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    assert(res.body.success === true, "Expected status update success");
-  });
 
-  await runTest("API:Admin", "POST /api/admin/login-events records new security event to audit trail", async () => {
-    const res = await invokeApp(app, "POST", "/api/admin/login-events", {
-      userName: "Ofentse Batlang",
-      accountNumber: "1431289445",
-      method: "biometric_face",
-      status: "success",
-      device: "Brutal Diagnostic Test Harness",
-      ipAddress: "127.0.0.1",
-      details: "Automated regression diagnostic verification."
-    });
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    assert(res.body.success === true, "Expected event logging success");
-  });
+    // 3.2 Register Isolated User & Authenticated Security Profile
+    await runTest("API:Profile", "POST /api/auth/register creates isolated user and GET /api/security-profile requires Bearer auth", async () => {
+      const unauth = await invokeApp(app, "GET", "/api/security-profile");
+      assert(unauth.status === 401, `Expected 401 unauthenticated, got ${unauth.status}`);
 
-  // 3.7 Banker Support & SMS Dispatch
-  await runTest("API:Support", "POST /api/support/message formats message and triggers SMS dispatch", async () => {
-    const res = await invokeApp(app, "POST", "/api/support/message", {
-      userName: "Ofentse Batlang",
-      userPhone: "+27 82 456 7890",
-      userEmail: "ofentsebatlang@gmail.com",
-      subject: "Annual Tax Clearance Request",
-      message: "Please prepare my 2026 tax statement for SARS.",
-      preferredChannel: "sms"
-    });
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    assert(res.body.success === true, "Expected message success");
-    assert(res.body.smsDispatched === true, "Expected SMS dispatched flag");
-    assert(res.body.smsRecipient === "+27 82 456 7890", `Expected recipient +27 82 456 7890`);
-  });
-
-  // 3.8 AI & Guidance Endpoints
-  await runTest("API:AI", "POST /api/gemini/insights returns array of smart insights", async () => {
-    const res = await invokeApp(app, "POST", "/api/gemini/insights", {
-      transactions: SIMULATED_TRANSACTIONS.slice(0, 10)
-    });
-    assert(res.status === 200, `Expected 200, got ${res.status}`);
-    assert(Array.isArray(res.body.insights), "Expected array of insights");
-    assert(res.body.insights.length >= 3, `Expected at least 3 insights, got ${res.body.insights.length}`);
-  });
-
-  await runTest("API:AI", "POST /api/gemini/guidance delivers coaching advice for all personas", async () => {
-    const personas = ["wealth_builder", "frugal_auditor", "fire_strategist"];
-    for (const p of personas) {
-      const res = await invokeApp(app, "POST", "/api/gemini/guidance", {
-        prompt: "How can I budget for university fees and sister support?",
-        persona: p,
-        context: { income: 45000, coachPersona: p }
+      const reg = await invokeApp(app, "POST", "/api/auth/register", {
+        userName: testName,
+        userEmail: testEmail,
+        userPin: "1234",
+        startingBalance: 25000,
       });
-      assert(res.status === 200, `Expected 200 for persona ${p}, got ${res.status}`);
-      assert(typeof res.body.response === "string" && res.body.response.length > 20, `Response for ${p} invalid`);
-    }
-  });
+      assert(reg.status === 200 && reg.body.token, `Expected 200 + token on register, got ${reg.status}`);
+      userToken = reg.body.token;
+
+      const prof = await invokeApp(app, "GET", "/api/security-profile", undefined, userToken);
+      assert(prof.status === 200, `Expected 200 with Bearer token, got ${prof.status}`);
+      assert(prof.body.userName === testName, "Expected matching userName in security profile");
+      assert(prof.body.userPin === undefined, "Plaintext PIN must never be returned");
+    });
+
+    // 3.3 PIN Verification
+    await runTest("API:Auth", "POST /api/verify-pin authenticates valid identifier + PIN and rejects wrong/empty payloads", async () => {
+      const okRes = await invokeApp(app, "POST", "/api/verify-pin", { identifier: testEmail, pin: "1234" });
+      assert(okRes.status === 200 && okRes.body.valid === true && okRes.body.token, "Expected valid login with token");
+      userToken = okRes.body.token;
+
+      const badRes = await invokeApp(app, "POST", "/api/verify-pin", { identifier: testEmail, pin: "8888" });
+      assert(badRes.status === 401 && badRes.body.valid === false, "Expected 401 for wrong PIN");
+      accountStore.clearLockoutForUser(testEmail);
+
+      const emptyRes = await invokeApp(app, "POST", "/api/verify-pin", {});
+      assert(emptyRes.status === 400 && emptyRes.body.valid === false, "Expected 400 for empty payload");
+    });
+
+    // 3.4 OTP Flow (Strict Token-Gated Reset)
+    await runTest("API:OTP", "POST /api/pin-reset/request-otp generates hashed OTP without exposing code in HTTP body", async () => {
+      clearOtpStoreForTesting();
+      clearTestInbox();
+      const res = await invokeApp(app, "POST", "/api/pin-reset/request-otp", { email: testEmail });
+      assert(res.status === 200 && res.body.ok === true, `Expected 200, got ${res.status}`);
+      assert(!!res.body.maskedEmail, "Expected masked email");
+      assert(res.body.otp === undefined, "CRITICAL: Plaintext OTP exposed in response body!");
+      assert(res.body.liveSmtpDelivered === false, "Local test transport must disclose liveSmtpDelivered=false");
+
+      const msg = getLatestTestInboxEmail(testEmail);
+      const match = msg?.text.match(/verification code is:\s*(\d{6})/);
+      assert(!!match && !!match[1], "Expected 6-digit OTP in in-process test inbox");
+      activeOtpCode = match![1];
+    });
+
+    await runTest("API:OTP", "POST /api/pin-reset/verify-otp rejects wrong code and issues single-use resetToken for valid code", async () => {
+      const bad = await invokeApp(app, "POST", "/api/pin-reset/verify-otp", { email: testEmail, otp: "000000" });
+      assert(bad.status === 400 && bad.body.ok === false, "Expected 400 for bad OTP");
+
+      const good = await invokeApp(app, "POST", "/api/pin-reset/verify-otp", { email: testEmail, otp: activeOtpCode });
+      assert(good.status === 200 && good.body.ok === true && good.body.resetToken, "Expected 200 + resetToken");
+      issuedResetToken = good.body.resetToken;
+    });
+
+    // 3.5 Reset PIN (Token-Gated ONLY)
+    await runTest("API:ResetPIN", "POST /api/reset-pin refuses tokenless bypass (401) and accepts verified single-use resetToken", async () => {
+      const tokenless = await invokeApp(app, "POST", "/api/reset-pin", { newPin: "5555", identifier: testEmail });
+      assert(tokenless.status === 401, `Expected 401 for tokenless reset-pin, got ${tokenless.status}`);
+
+      const resValid = await invokeApp(app, "POST", "/api/reset-pin", { resetToken: issuedResetToken, newPin: "4321" });
+      assert(resValid.status === 200 && resValid.body.ok === true, `Expected 200 for token-gated reset, got ${resValid.status}`);
+      assert(resValid.body.userPin === undefined, "Plaintext PIN must not be returned in reset response");
+
+      // Re-login with updated PIN to obtain fresh token
+      const reLogin = await invokeApp(app, "POST", "/api/verify-pin", { identifier: testEmail, pin: "4321" });
+      assert(reLogin.status === 200 && reLogin.body.token, "Expected login with newly reset PIN");
+      userToken = reLogin.body.token;
+    });
+
+    // 3.6 Admin Login & Management
+    await runTest("API:Admin", "Admin endpoints enforce RBAC and allow authenticated admin actions without exposing PINs", async () => {
+      const denied = await invokeApp(app, "GET", "/api/admin/users", undefined, userToken);
+      assert(denied.status === 403, `Expected 403 for retail user on /api/admin/users, got ${denied.status}`);
+
+      const adminLogin = await invokeApp(app, "POST", "/api/admin/login", {
+        username: process.env.ADMIN_USERNAME || "admin",
+        pin: process.env.ADMIN_PIN || "9999",
+      });
+      assert(adminLogin.status === 200 && adminLogin.body.token, "Expected 200 on dedicated /api/admin/login");
+      adminToken = adminLogin.body.token;
+
+      const usersRes = await invokeApp(app, "GET", "/api/admin/users", undefined, adminToken);
+      assert(usersRes.status === 200 && Array.isArray(usersRes.body.users) && usersRes.body.users.length > 0, "Expected sanitized users list");
+      assert(usersRes.body.users.every((u: any) => u.userPin === undefined), "No userPin may be exposed");
+
+      const statusRes = await invokeApp(
+        app,
+        "POST",
+        "/api/admin/user-status",
+        { email: testEmail, isFrozen: false },
+        adminToken
+      );
+      assert(statusRes.status === 200 && statusRes.body.success === true, "Expected admin status update success");
+
+      const evtRes = await invokeApp(
+        app,
+        "POST",
+        "/api/admin/login-events",
+        { method: "biometric_face", status: "success", details: "Automated regression diagnostic verification." },
+        userToken
+      );
+      assert(evtRes.status === 200 && evtRes.body.success === true, "Expected authenticated event logging success");
+    });
+
+    // 3.7 Banker Support (Authenticated + Transparent Simulated Delivery Mode)
+    await runTest("API:Support", "POST /api/support/message logs authenticated inquiry and discloses local simulated dispatch", async () => {
+      const res = await invokeApp(
+        app,
+        "POST",
+        "/api/support/message",
+        {
+          userPhone: "+27 82 456 7890",
+          subject: "Annual Tax Clearance Request",
+          message: "Please prepare my 2026 tax statement for SARS.",
+        },
+        userToken
+      );
+      assert(res.status === 200 && res.body.success === true, `Expected 200, got ${res.status}`);
+      assert(res.body.deliveryMode === "local_simulated_record", "Must transparently flag local simulated dispatch");
+      assert(res.body.liveSmtpDelivered === false, "Must report liveSmtpDelivered=false for local queue");
+    });
+
+    // 3.8 AI & Guidance Endpoints (Authenticated)
+    await runTest("API:AI", "POST /api/gemini/insights returns array of smart insights for authenticated user", async () => {
+      const res = await invokeApp(
+        app,
+        "POST",
+        "/api/gemini/insights",
+        { transactions: SIMULATED_TRANSACTIONS.slice(0, 10), balance: 25000, income: 45000, expenses: 30000 },
+        userToken
+      );
+      assert(res.status === 200, `Expected 200, got ${res.status}`);
+      assert(Array.isArray(res.body.insights) && res.body.insights.length >= 3, "Expected >= 3 insights");
+    });
+
+    await runTest("API:AI", "POST /api/gemini/guidance delivers coaching advice for all personas", async () => {
+      const personas = ["wealth_builder", "frugal_auditor", "fire_strategist"];
+      for (const p of personas) {
+        const res = await invokeApp(
+          app,
+          "POST",
+          "/api/gemini/guidance",
+          {
+            prompt: "How can I budget for university fees and emergency reserves?",
+            persona: p,
+            context: { income: 45000, coachPersona: p },
+          },
+          userToken
+        );
+        assert(res.status === 200, `Expected 200 for persona ${p}, got ${res.status}`);
+        assert(typeof res.body.response === "string" && res.body.response.length > 20, `Response for ${p} invalid`);
+      }
+    });
+  } finally {
+    accountStore.deleteAccountForTesting(testEmail);
+    clearOtpStoreForTesting();
+    clearTestInbox();
+  }
 }
 
 // ============================================================================

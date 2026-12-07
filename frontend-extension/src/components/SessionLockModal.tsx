@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import CircularFaceScanner from "./CircularFaceScanner";
 import { trackLiveFaceFrame, FaceTrackResult, FaceBoundingBox } from "../utils/faceMatcher";
+import { authFetch } from "../utils/authClient";
 
 interface SessionLockModalProps {
   userName: string;
@@ -67,18 +68,18 @@ export default function SessionLockModal({
       ? `${accountNumber.slice(0, 4)}...${accountNumber.slice(-4)}`
       : "4431...1944";
 
-  // Handle PIN verification
+  // Handle PIN verification strictly via server-side step-up endpoint (fail closed if server unreachable)
   const verifyEnteredPin = async (val: string) => {
     setIsVerifying(true);
     setError("");
 
     try {
-      const res = await fetch("/api/verify-pin", {
+      const res = await authFetch("/api/auth/verify-step-up", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           pin: val,
-          identifier: userName || accountNumber
+          action: "session_unlock"
         })
       });
       const data = await res.json();
@@ -93,17 +94,11 @@ export default function SessionLockModal({
         return;
       }
     } catch {
-      // Fallback local comparison if offline
-      if (userPin && val === userPin) {
-        setIsVerifying(false);
-        onUnlockSuccess();
-        return;
-      }
+      setError("Unable to reach security server. Please check connection and retry.");
+      setPin("");
+      setIsVerifying(false);
+      return;
     }
-
-    setError("Invalid 4-digit Remote PIN. Please try again.");
-    setPin("");
-    setIsVerifying(false);
   };
 
   const handleKeypadPress = (digit: string) => {

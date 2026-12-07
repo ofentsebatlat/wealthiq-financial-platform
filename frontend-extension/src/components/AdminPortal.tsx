@@ -143,7 +143,7 @@ export default function AdminPortal({ onSwitchToRetail, onLogout }: AdminPortalP
     const success = await updateUserAccountStatus(userName, { resetPin: editingPin });
     if (success) {
       setUserAccounts(prev =>
-        prev.map(u => (u.userName === userName ? { ...u, userPin: editingPin } : u))
+        prev.map(u => (u.userName === userName ? { ...u } : u))
       );
       showBanner(`Remote PIN for ${userName} reset to ${editingPin}.`, "success");
       setEditingPin("");
@@ -704,7 +704,7 @@ export default function AdminPortal({ onSwitchToRetail, onLogout }: AdminPortalP
                       </div>
                       <div className="flex justify-between py-1 border-b border-slate-700/50">
                         <span className="text-slate-400">Remote PIN:</span>
-                        <span className="font-mono text-slate-300">•••• ({account.userPin})</span>
+                        <span className="font-mono text-slate-300">•••• (HMAC-SHA256)</span>
                       </div>
                       <div className="flex justify-between py-1">
                         <span className="text-slate-400">Email:</span>
@@ -741,7 +741,7 @@ export default function AdminPortal({ onSwitchToRetail, onLogout }: AdminPortalP
                       onClick={() => {
                         setSelectedUser(account);
                         setEditingBalance(String(account.startingBalance));
-                        setEditingPin(account.userPin);
+                        setEditingPin("");
                       }}
                       className="py-1.5 px-3 bg-slate-700 hover:bg-slate-600 rounded-xl text-xs font-semibold text-slate-200 transition cursor-pointer"
                     >

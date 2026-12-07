@@ -109,7 +109,7 @@ export interface LoginEvent {
 
 export interface AdminUserAccount {
   userName: string;
-  userPin: string;
+  userPin?: string; // Deprecated: server stores HMAC-SHA256 hash only and never transmits plaintext PINs
   userEmail: string;
   userPhone: string;
   accountNumber: string;

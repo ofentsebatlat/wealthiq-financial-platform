@@ -24,6 +24,7 @@ import {
   generateBankStatementPDF,
   generateProofOfPaymentPDF
 } from "../utils/statementGenerator";
+import { authFetch } from "../utils/authClient";
 
 interface BankSupportModalProps {
   isOpen: boolean;
@@ -120,8 +121,8 @@ export default function BankSupportModal({
     };
 
     try {
-      // Dispatch inquiry to WealthIQ Client Care & send email copies + SMS callback
-      const res = await fetch("/api/support/message", {
+      // Dispatch inquiry to WealthIQ Client Care (authenticated request)
+      const res = await authFetch("/api/support/message", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -240,7 +241,7 @@ export default function BankSupportModal({
         });
       }
 
-      const res = await fetch("/api/support/send-pop", {
+      const res = await authFetch("/api/support/send-pop", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

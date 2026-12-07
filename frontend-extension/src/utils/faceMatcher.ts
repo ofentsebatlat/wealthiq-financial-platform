@@ -1,8 +1,10 @@
 /**
  * WealthIQ Face Recognition Client
- * Interacts with the Python facial recognition backend powered by the submit module
- * (face_recognition / dlib 128-dimensional deep metric embeddings).
+ * Interacts with the Python facial recognition backend powered by the dlib ResNet-34
+ * 128-dimensional deep metric embeddings microservice.
+ * Security policy: all verification and enrollment calls FAIL CLOSED when the backend is unavailable.
  */
+import { authFetch } from "./authClient";
 
 export interface FaceVerificationResult {
   similarity: number;
@@ -21,17 +23,50 @@ export interface UserVerificationResult {
   pinMatched?: boolean;
 }
 
-/**
- * Fallback quick canvas pixel diff in case Python backend is unavailable
- */
-function localCanvasFallback(photoA: string, photoB: string): number {
-  if (!photoA || !photoB) return 0;
-  if (photoA.trim() === photoB.trim()) return 99.8;
-  return 0;
+export interface BiometricServerLoginResult {
+  valid: boolean;
+  token?: string;
+  expiresAt?: number;
+  role?: "user" | "admin";
+  user?: any;
+  similarity?: number;
+  distance?: number;
+  message: string;
 }
 
 /**
- * Compares two images using the submit module's face_recognition engine.
+ * Authenticates a live biometric frame directly through the Node server gateway
+ * (/api/auth/biometric-login), which verifies the frame via Python dlib ResNet-34
+ * and issues a signed HMAC-SHA256 session token on match.
+ */
+export async function biometricLoginWithServer(photoB64: string): Promise<BiometricServerLoginResult> {
+  try {
+    const res = await fetch("/api/auth/biometric-login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photo_b64: photoB64 }),
+    });
+    const data = await res.json();
+    return {
+      valid: Boolean(res.ok && data.valid && data.token),
+      token: data.token,
+      expiresAt: data.expiresAt,
+      role: data.role,
+      user: data.user,
+      similarity: data.similarity,
+      distance: data.distance,
+      message: data.message || (res.ok ? "Biometric login verified." : "Biometric verification failed."),
+    };
+  } catch {
+    return {
+      valid: false,
+      message: "Biometric recognition service is offline (fail-closed). Please sign in with your 4-digit Remote PIN.",
+    };
+  }
+}
+
+/**
+ * Compares two images using the face_recognition engine.
  * Returns similarity percentage (0 - 100).
  */
 export async function compareFacePhotos(photoA: string, photoB: string): Promise<number> {
@@ -40,7 +75,7 @@ export async function compareFacePhotos(photoA: string, photoB: string): Promise
 }
 
 /**
- * Detailed 1-to-1 face comparison against reference face photo.
+ * Detailed 1-to-1 face comparison against reference face photo (fail-closed).
  */
 export async function verifyFaceDetailed(photoA: string, photoB: string): Promise<FaceVerificationResult> {
   if (!photoA || !photoB) {
@@ -53,15 +88,6 @@ export async function verifyFaceDetailed(photoA: string, photoB: string): Promis
 
   const cleanA = photoA.trim();
   const cleanB = photoB.trim();
-
-  if (cleanA === cleanB) {
-    return {
-      similarity: 100,
-      isMatch: true,
-      advice: "Identical reference frame matched.",
-      engine: "submit_module_face_recognition"
-    };
-  }
 
   try {
     const response = await fetch("/api/face/verify", {
@@ -78,11 +104,11 @@ export async function verifyFaceDetailed(photoA: string, photoB: string): Promis
     if (response.ok) {
       const data = await response.json();
       return {
-        similarity: typeof data.similarity === "number" ? data.similarity : 85,
+        similarity: typeof data.similarity === "number" ? data.similarity : 0,
         isMatch: Boolean(data.is_match),
         advice: data.advice || (data.is_match ? "Facial vectors matched successfully." : "Faces do not match closely enough."),
         distance: data.distance,
-        engine: data.engine || "submit_module_face_recognition"
+        engine: data.engine || "dlib_deep_metric_resnet34"
       };
     } else {
       const errText = await response.text();
@@ -92,13 +118,12 @@ export async function verifyFaceDetailed(photoA: string, photoB: string): Promis
     console.warn("[FaceMatcher] Failed to reach Python backend:", err);
   }
 
-  // Graceful fallback
-  const fallbackScore = localCanvasFallback(cleanA, cleanB);
+  // Fail closed when biometric inference service is unavailable
   return {
-    similarity: fallbackScore,
-    isMatch: fallbackScore >= 75,
-    advice: "Facial structure comparison fallback active. Please make sure your face is well-lit and centered.",
-    engine: "local_fallback"
+    similarity: 0,
+    isMatch: false,
+    advice: "Biometric verification service is unavailable. Please authenticate with your 4-digit Remote PIN.",
+    engine: "backend_unavailable"
   };
 }
 
@@ -342,18 +367,15 @@ export async function validateFaceForEnrollment(
     console.warn("[FaceMatcher] validateFaceForEnrollment backend notice:", err);
   }
 
-  // Graceful fallback if backend is offline or unreachable
-  const isImageValid = photoB64.length > 200;
+  // Fail closed when the facial recognition engine is offline (never approve unverified images)
   return {
-    valid: isImageValid,
-    faceDetected: isImageValid,
-    facesCount: isImageValid ? 1 : 0,
+    valid: false,
+    faceDetected: false,
+    facesCount: 0,
     embeddingDim: 128,
-    advice: isImageValid 
-      ? "Facial vectors detected and ready for enrollment (128-D Deep Metric Embeddings)." 
-      : "Please capture a clear, well-lit photo of your face.",
-    similarity: 95.0,
-    engine: "local_heuristic"
+    advice: "Biometric enrollment engine is currently offline. Start the Python CV backend (port 8000) before enrolling a face template.",
+    similarity: 0,
+    engine: "backend_unavailable"
   };
 }
 
@@ -476,7 +498,7 @@ export async function enrollBiometricUser(
       ? Array.from(new Set([photoB64, ...extraPhotos]))
       : [photoB64];
 
-    const res = await fetch("/api/face/enroll", {
+    const res = await authFetch("/api/face/enroll", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -504,8 +526,8 @@ export async function enrollBiometricUser(
   } catch (err: any) {
     console.warn("[FaceMatcher] enrollBiometricUser notice:", err);
     return {
-      success: true,
-      message: `Enrolled profile locally for ${username}`
+      success: false,
+      message: "Biometric enrollment failed: facial recognition backend is offline."
     };
   }
 }

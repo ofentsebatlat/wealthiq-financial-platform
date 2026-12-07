@@ -34,6 +34,7 @@ import LoadingPage from "./components/LoadingPage";
 import SessionLockModal from "./components/SessionLockModal";
 import UserOnboardingGuide from "./components/UserOnboardingGuide";
 import { SIMULATED_TRANSACTIONS, BOKANG_SIMULATED_TRANSACTIONS } from "./data/simulatedTransactions";
+import { authFetch, getStoredSession, saveStoredSession, clearStoredSession } from "./utils/authClient";
 
 // Firebase Sync Utilities
 import {
@@ -379,9 +380,15 @@ export default function App() {
     const isBokang = cleanName.toLowerCase().includes("bokang");
 
     try {
-      // 1. Fetch user profile from persistent server API or cloud
-      const res = await fetch(`/api/security-profile?name=${encodeURIComponent(cleanName)}`);
+      // 1. Fetch authenticated user profile from server using Bearer session token
+      const res = await authFetch(`/api/security-profile?name=${encodeURIComponent(cleanName)}`);
       let profile: any = null;
+      if (res.status === 401) {
+        // Session expired or invalid -> force clean sign-out
+        clearStoredSession();
+        setIsLoggedIn(false);
+        return;
+      }
       if (res.ok) {
         profile = await res.json();
       } else {
@@ -394,7 +401,7 @@ export default function App() {
       if (profile && profile.isSecurityRegistered) {
         setIsSecurityRegistered(true);
         setUserName(profile.userName || cleanName);
-        setUserPin(profile.userPin || "");
+        setUserPin(""); // Server stores HMAC-SHA256 hash only; client never holds plaintext PIN
         setUserFacePhoto(profile.userFacePhoto || "");
         setStartingBalance(profile.startingBalance !== undefined ? Number(profile.startingBalance) : 0);
         setUserEmail(profile.userEmail || "");
@@ -518,13 +525,11 @@ export default function App() {
     onSuccess: () => void;
   } | null>(null);
 
-  // Dedicated complete account data wipe on logout (Issue 3)
+  // Dedicated complete account data wipe + server session revocation on logout
   const handleLogout = () => {
+    authFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
+    clearStoredSession();
     try {
-      sessionStorage.removeItem("wealthiq_session");
-      localStorage.removeItem("wealthiq_session");
-      localStorage.removeItem("wealthiq_last_email");
-      localStorage.removeItem("wealthiq_last_user");
       localStorage.removeItem("wealthiq_security_profile");
       localStorage.removeItem("capitec_security_profile");
     } catch (e) {}
@@ -611,21 +616,7 @@ export default function App() {
     // Open the onboarding guide immediately for the newly registered user
     setShowOnboardingGuide(true);
 
-    try {
-      sessionStorage.setItem("wealthiq_session", JSON.stringify({
-        isLoggedIn: true,
-        role: "user",
-        userName: cleanName
-      }));
-      localStorage.setItem("wealthiq_session", JSON.stringify({
-        isLoggedIn: true,
-        role: "user",
-        userName: cleanName
-      }));
-    } catch (e) {}
-    setIsLoggedIn(true);
-
-    const profile = {
+    const profilePayload = {
       userId: uniqueUserId,
       isSecurityRegistered: true,
       userPin: pin,
@@ -641,35 +632,44 @@ export default function App() {
       enrollmentDate: resolvedEnrollDate
     };
 
-    // 1. Persist to Firestore cloud database
+    // 1. Register account on authoritative Node server and receive signed Bearer session token
     try {
-      await saveSecurityProfile(profile);
-      console.log("[WealthIQ] Security profile saved to Firestore database successfully.");
-    } catch (err) {
-      console.warn("[WealthIQ] Error saving security profile to Firestore:", err);
-    }
-
-    // 2. Persist to server database (Express backup)
-    try {
-      const serverRes = await fetch("/api/security-profile", {
+      const serverRes = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(profile)
+        body: JSON.stringify(profilePayload)
       });
-      if (!serverRes.ok) {
+      if (serverRes.ok) {
+        const regData = await serverRes.json();
+        if (regData.token) {
+          saveStoredSession({
+            isLoggedIn: true,
+            role: "user",
+            userName: cleanName,
+            userEmail: resolvedEmail,
+            accountNumber: resolvedAccNo,
+            token: regData.token,
+            expiresAt: regData.expiresAt,
+          });
+        }
+        console.log("[WealthIQ] Security profile registered and signed session issued.");
+      } else {
         const errData = await serverRes.json();
         console.warn("[WealthIQ] Server registration notice:", errData.message);
-      } else {
-        console.log("[WealthIQ] Security profile saved to server database successfully.");
       }
     } catch (err) {
       console.warn("[WealthIQ] Error saving security profile to server database:", err);
     }
 
-    // 3. Persist to user-scoped browser local storage
+    setIsLoggedIn(true);
+
+    // 2. Sync sanitized non-credential profile fields to Firestore (never persisting plaintext PIN)
+    const { userPin: _omitPin, ...sanitizedForCloud } = profilePayload;
     try {
-      localStorage.setItem(`wealthiq_security_profile_${cleanName.toLowerCase().replace(/[^a-z0-9_]/g, "_")}`, JSON.stringify(profile));
-    } catch {}
+      await saveSecurityProfile(sanitizedForCloud as any);
+    } catch (err) {
+      console.warn("[WealthIQ] Error saving security profile to Firestore:", err);
+    }
   };
 
   // Handle profile updates from Profile section
@@ -684,13 +684,14 @@ export default function App() {
     setUserName(updated.userName);
     setUserEmail(updated.userEmail);
     setUserPhone(updated.userPhone);
-    setUserPin(updated.userPin);
+    setUserPin("");
     setUserFacePhoto(updated.userFacePhoto);
     setStartingBalance(updated.startingBalance);
 
-    const profile = {
+    const profilePayload = {
       isSecurityRegistered: true,
-      userPin: updated.userPin,
+      isUpdate: true,
+      ...(updated.userPin && /^\d{4}$/.test(updated.userPin) ? { userPin: updated.userPin } : {}),
       userFacePhoto: updated.userFacePhoto,
       userName: updated.userName,
       startingBalance: updated.startingBalance,
@@ -703,29 +704,25 @@ export default function App() {
       enrollmentDate: userEnrollmentDate
     };
 
-    // 1. Sync to Cloud Firestore
+    // 1. Authenticated update to authoritative Node server
     try {
-      await saveSecurityProfile(profile);
-      console.log("[WealthIQ] Updated security profile successfully saved to Firestore.");
-    } catch (err) {
-      console.error("Failed to save security profile to Firestore:", err);
-    }
-
-    // 2. Sync to Server (Express backup)
-    try {
-      await fetch("/api/security-profile", {
+      await authFetch("/api/security-profile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(profile)
+        body: JSON.stringify(profilePayload)
       });
-      console.log("[WealthIQ] Updated security profile successfully saved to server.");
+      console.log("[WealthIQ] Updated security profile saved to server.");
     } catch (err) {
       console.error("Failed to save security profile to server:", err);
     }
 
-    // 3. Sync to localStorage
-    localStorage.setItem("wealthiq_security_profile", JSON.stringify(profile));
-    localStorage.setItem("capitec_security_profile", JSON.stringify(profile));
+    // 2. Sync sanitized fields (without plaintext PIN) to Firestore
+    const { userPin: _omitUpdatedPin, ...sanitizedUpdate } = profilePayload;
+    try {
+      await saveSecurityProfile(sanitizedUpdate as any);
+    } catch (err) {
+      console.error("Failed to save security profile to Firestore:", err);
+    }
   };
 
   // Trigger Biometric Verification helper
@@ -1159,9 +1156,9 @@ export default function App() {
     setLoadingMessage(true);
     handleTabChange("guidance"); // ensure they are looking at guidance
 
-    // 2. Query endpoint
+    // 2. Query authenticated AI guidance endpoint
     try {
-      const response = await fetch("/api/gemini/guidance", {
+      const response = await authFetch("/api/gemini/guidance", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1250,15 +1247,15 @@ export default function App() {
           userFacePhoto={userFacePhoto}
           onLoginSuccess={(detectedName?: string, role: "user" | "admin" = "user") => {
             const effectiveName = (detectedName || userName || "Ofentse Batlang").trim();
-            try {
-              const sessionData = JSON.stringify({
+            const existingSess = getStoredSession();
+            if (existingSess && existingSess.token) {
+              saveStoredSession({
+                ...existingSess,
                 isLoggedIn: true,
                 role,
-                userName: effectiveName
+                userName: effectiveName,
               });
-              sessionStorage.setItem("wealthiq_session", sessionData);
-              localStorage.setItem("wealthiq_session", sessionData);
-            } catch (e) {}
+            }
 
             setUserRole(role);
             setIsLoggedIn(true);

@@ -8,6 +8,7 @@ export interface SendOtpEmailOptions {
 
 export interface DispatchedEmailResult {
   delivered: boolean;
+  liveSmtpDelivered: boolean;
   mode: "smtp" | "dev_inbox" | "mailto" | "ethereal_smtp";
   messageId: string;
   from: string;
@@ -135,6 +136,7 @@ export async function sendOtpEmail(options: SendOtpEmailOptions): Promise<Dispat
       });
       return {
         delivered: true,
+        liveSmtpDelivered: true,
         mode: "smtp",
         messageId: info.messageId || `wiq-otp-${Date.now()}`,
         from: fromAddress,
@@ -179,6 +181,7 @@ export async function sendOtpEmail(options: SendOtpEmailOptions): Promise<Dispat
         const previewUrl = nodemailer.getTestMessageUrl(info) || undefined;
         return {
           delivered: true,
+          liveSmtpDelivered: false,
           mode: deliveryMode === "mailto" ? "mailto" : "ethereal_smtp",
           messageId: info.messageId || `ethereal-${Date.now()}`,
           from: fromAddress,
@@ -196,7 +199,8 @@ export async function sendOtpEmail(options: SendOtpEmailOptions): Promise<Dispat
 
   if (deliveryMode === "mailto" && process.env.NODE_ENV !== "production") {
     return {
-      delivered: true,
+      delivered: false,
+      liveSmtpDelivered: false,
       mode: "mailto",
       messageId: `mailto-${Date.now()}`,
       from: fromAddress,
@@ -219,7 +223,8 @@ export async function sendOtpEmail(options: SendOtpEmailOptions): Promise<Dispat
   });
 
   return {
-    delivered: true,
+    delivered: false,
+    liveSmtpDelivered: false,
     mode: "dev_inbox",
     messageId: info.messageId || `wiq-otp-${Date.now()}`,
     from: fromAddress,
