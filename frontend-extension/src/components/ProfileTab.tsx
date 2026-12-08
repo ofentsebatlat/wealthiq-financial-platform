@@ -143,13 +143,13 @@ export default function ProfileTab({
     setSaveError("");
     setSaveSuccess(false);
 
-    // Form validations
+    // Form validations (PIN is optional on profile edits — leave blank to keep existing HMAC-hashed PIN)
     if (!editedName.trim()) {
       setSaveError("Full Name is required.");
       return;
     }
-    if (!/^\d{4}$/.test(editedPin)) {
-      setSaveError("Remote PIN must be exactly 4 digits.");
+    if (editedPin.trim().length > 0 && !/^\d{4}$/.test(editedPin.trim())) {
+      setSaveError("New Remote PIN must be exactly 4 digits (or leave blank to keep current PIN).");
       return;
     }
     if (editedStartingBalance < 0) {
@@ -158,7 +158,7 @@ export default function ProfileTab({
     }
 
     const isSensitiveCredentialChange = 
-      (editedPin !== userPin && editedPin.trim().length > 0) || 
+      editedPin.trim().length > 0 || 
       (editedPhone !== userPhone && editedPhone.trim().length > 0);
 
     const performSave = async () => {

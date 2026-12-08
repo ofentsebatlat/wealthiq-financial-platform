@@ -5,7 +5,7 @@ import { Transaction, InvestmentItem, SimulationGoal, VirtualCard, SavingsPocket
 // Types for DB representation of security profile
 export interface SecurityProfileData {
   userId?: string;
-  userPin: string;
+  userPin?: string; // Deprecated: never persisted to client storage or Firestore
   userFacePhoto: string;
   isSecurityRegistered: boolean;
   userName?: string;
@@ -80,11 +80,13 @@ export async function fetchSecurityProfile(userKey?: string): Promise<SecurityPr
 
 export async function saveSecurityProfile(profile: SecurityProfileData): Promise<void> {
   const norm = normalizeUserKey(profile.userName || profile.userEmail);
+  // Strip any credential fields before client or Firestore persistence
+  const { userPin: _stripPin, ...sanitized } = profile as any;
   try {
-    localStorage.setItem(`wealthiq_security_profile_${norm}`, JSON.stringify(profile));
+    localStorage.setItem(`wealthiq_security_profile_${norm}`, JSON.stringify(sanitized));
     const docRef = doc(db, "security_profile", norm);
-    await setDoc(docRef, { ...profile, userKey: norm });
-    console.log(`[FirebaseSync] Security profile successfully saved for ${norm}.`);
+    await setDoc(docRef, { ...sanitized, userKey: norm });
+    console.log(`[FirebaseSync] Sanitized profile saved for ${norm}.`);
   } catch (err) {
     console.warn("[FirebaseSync] Notice saving security profile:", err);
   }
