@@ -38,7 +38,7 @@ To directly address these systemic deficiencies, this capstone project engineere
 
 The system delivers a comprehensive suite of customer-facing and security capabilities:
 
-Automated Transaction Categorization and Visual Analytics: Real-time parsing and categorical tagging (Food, Transport, Utilities, Entertainment, Health, Shopping, and Income) coupled with dynamic Chart.js visualizations, including a 6-month historical income-versus-expense comparative bar chart and a 30-day spending breakdown donut chart.
+Automated Transaction Categorization and Visual Analytics: Real-time parsing and categorical tagging (Food, Transport, Utilities, Entertainment, Health, Shopping, and Income) coupled with custom interactive SVG monthly cash-flow bar charts, cumulative growth ribbons, and category doughnut charts.
 
 Dynamic Multi-Pocket Savings and Interest Engine: A high-yield savings engine allowing users to create targeted sub-accounts (e.g., Emergency Buffer, Vehicle Deposit, Cape Town Holiday), featuring continuous, real-time compound interest accrual counters modeled at South African annual percentage yields (APY up to 7.65%) with automated weekly interest payouts.
 
@@ -52,7 +52,7 @@ AI-Powered Financial Guidance Coach: Direct integration with Google Gemini gener
 
 Administrative SecOps Audit Portal: A dedicated administrative interface offering real-time security telemetry, authentication failure tracking, intrusion monitoring, and manual account unlocking capabilities.
 
-The core technology stack comprises a responsive React 18 frontend authored in TypeScript and styled with Tailwind CSS, a robust Node.js and Express RESTful API gateway, a specialized Python 3.12 computer vision microservice utilizing OpenCV and 68-point facial landmark regression, an ACID-compliant document persistence layer enforcing strict multi-tenant isolation, and an encrypted TLS SMTP relay for cryptographic OTP delivery. Comprehensive verification across 25 formal test cases confirmed 100% compliance with functional requirements, sub-second biometric matching latency (0.84 seconds average), 100% rejection of 2D presentation spoof attempts, and mathematically flawless compound interest calculations, establishing WealthIQ as an innovative, production-grade financial technology platform.
+The core technology stack comprises a responsive React 19 frontend authored in TypeScript and styled with Tailwind CSS 4, a hardened Node.js and Express RESTful API gateway enforcing HMAC-SHA256 Bearer sessions and role-based access control (sessionService.ts), a Python 3.12 FastAPI/Uvicorn computer vision microservice utilizing OpenCV and dlib 68-point facial landmark regression, an atomic crash-safe JSON account persistence layer storing hash-only credentials (accountStore.ts) with optional client-side Cloud Firestore sync, and a Nodemailer TLS SMTP relay with explicit liveSmtpDelivered versus local fallback telemetry. Automated verification via "npm test" alongside 31 formal test cases (TC-01 through TC-31) confirmed 100% pass across isolated multi-tenant denial checks (12/12), Email OTP lifecycle checks (9/9), ledger and annuity math diagnostics (21/21), clean-slate onboarding verification, sub-second local biometric inference (842 ms average), and 40/40 controlled 2D spoof rejections on the local 2-subject webcam cohort, establishing WealthIQ as a security-hardened, reproducible local digital-banking prototype.
 
 
 ## 1. PROJECT CONTEXT
@@ -83,7 +83,7 @@ Transactional Opacity and Cognitive Overload: Modern mobile banking applications
 
 Disconnection Between Daily Transactions and Savings Goals: In prevailing banking applications, savings and investment features exist in isolated menus separate from day-to-day transactional interfaces. Transferring funds into high-interest accounts requires deliberate, friction-heavy manual interventions. Without automated visual feedback showing how micro-expenditures compromise long-term wealth, customers experience low savings retention rates.
 
-High Cognitive and Financial Barriers to Investment Entry: Commercial retail banks typically restrict investment products (such as unit trusts, equity index funds, and fixed deposits) behind complex financial terminology, high minimum deposit requirements (often R1,000 to R10,000), and intimidating application procedures. 80% of interviewed student and lower-income retail clients reported never having invested because they perceived investment products as exclusively tailored for high-net-worth individuals, lacking any risk-free simulation tools to visualize the impact of compound growth.
+High Cognitive and Financial Barriers to Investment Entry: Commercial retail banks frequently package investment products (such as unit trusts, equity index funds, and fixed deposits) behind complex financial terminology, perceived high minimum deposit thresholds (often R1,000 to R10,000 in traditional advisory channels), and multi-step onboarding workflows. Many university students and entry-level South African earners consequently delay investing because they lack risk-free interactive simulation tools to visualize long-term compound growth from modest recurring monthly contributions.
 
 Vulnerabilities in Legacy Authentication Models: Retail banking in South Africa is plagued by digital fraud, including SIM-swap scams, shoulder-surfing of 4-digit PINs in public spaces, and mobile device theft where an unlocked handset allows unauthorized access to banking apps. Furthermore, SMS-delivered OTPs are susceptible to SS7 network interception and social engineering. While biometric authentication (e.g., fingerprint or basic face scanning) is increasingly common, naive implementations remain highly susceptible to 2D photographic presentation attacks (holding a printed photograph or smartphone screen displaying the victim's face in front of the camera).
 
@@ -94,7 +94,7 @@ These operational and security vulnerabilities justify the development of an int
 
 ### 2.2 Project Purpose
 
-The overarching purpose of the WealthIQ project is to design, develop, and validate a secure, intelligent, web-based banking extension that transforms raw personal financial data into actionable, predictive intelligence while providing enterprise-grade biometric access security.
+The overarching purpose of the WealthIQ project is to design, develop, and validate a security-hardened, intelligent web-based digital-banking prototype that transforms simulated personal financial data into actionable, predictive insights while enforcing server-side session isolation and fail-closed facial biometric verification.
 
 WealthIQ is engineered to achieve three primary objectives:
 
@@ -117,7 +117,7 @@ SC-03 (Bounded Biometric Inference & Fail-Closed Liveness Verification): Under c
 
 SC-04 (Zero Floating-Point Error in Financial Projections): The compound interest engine and milestone goal simulation modules must execute continuous compounding and monthly annuity calculations adhering strictly to mathematical compound interest formulas (A = P(1 + r/n)^{nt} + …), demonstrating exact parity with financial benchmarks without rounding anomalies.
 
-SC-05 (100% Pass Rate Across Automated Security, OTP, Ledger & Functional Suites): The authoritative repository must pass 100% of automated TypeScript checks and executable verification suites via `npm test` (12 security/isolation checks, 9 Email OTP lifecycle checks, 21 ledger/math/API checks, and new-user clean-slate verification) alongside the 31-case formal test register.
+SC-05 (100% Pass Rate Across Automated Security, OTP, Ledger & Functional Suites): The authoritative repository must pass 100% of automated TypeScript checks and executable verification suites via "npm test" (12 security/isolation checks, 9 Email OTP lifecycle checks, 21 ledger/math/API checks, and new-user clean-slate verification) alongside the 31-case formal test register.
 
 
 ## 3. SOLUTION OVERVIEW AND SCOPE
@@ -150,7 +150,7 @@ Session Inactivity Auto-Lock: Client-side activity monitoring that engages an im
 
 Passive Eye-Blink Liveness Biometric Verification: Live webcam video ingestion, landmark detection, Eye Aspect Ratio (EAR) calculation, and 128D deep embedding comparison against stored biometric templates.
 
-Dynamic Cash-Flow Dashboard: Instantaneous calculation and display of Available Balance, Monthly Income, Monthly Expenses, and Savings Rate, supported by interactive Chart.js bar and donut charts.
+Dynamic Cash-Flow Dashboard: Instantaneous calculation and display of Available Balance, Monthly Income, Monthly Expenses, and Savings Rate, supported by custom interactive SVG monthly bar charts, cumulative surplus ribbons, and category spending doughnuts (with an automatic clean-slate onboarding state for newly registered accounts).
 
 Categorized Transaction Ledger: Full CRUD support for financial transactions, automated merchant category tagging, search filtering, statement PDF generation, and one-click demo presets.
 
@@ -333,11 +333,11 @@ Figure 5.2: Activity Diagram for Workflow 1 — Virtual Card Payment, Limit Chec
 
 Sequence Diagram: Step-Up Biometric Authentication for Virtual Card CVV Reveal
 
-Figure 5.3: Sequence Diagram for Workflow 1 — Messages between the UI, FastAPI Face Service, and Cloud Firestore.
+Figure 5.3: Sequence Diagram for Workflow 1 — Messages between the UI, FastAPI Face Service, Express Auth Gateway (accountStore.ts), and Optional Client Firestore Sync.
 
 Activity Diagram: Workflow 2 — Savings Pocket Transfer and Online/Offline AI Advice
 
-Workflow 2 connects savings pocket transfers (SavingsTab.tsx) with intelligent personal money advice (GuidanceTab.tsx and server.ts). First, the application validates that the transfer amount is strictly greater than zero, the source and destination pockets/accounts are distinct, and sufficient funds exist in the originating account. Transfers of R2,000 or more automatically engage the Step-Up modal requiring the user's 4-digit Remote PIN and live facial biometric verification before proceeding. Once verified and authorized, the system updates the pocket balance and commits a corresponding ledger transaction record to Cloud Firestore, which triggers a reactive re-calculation of dashboard balances. Concurrently, when the client queries the WealthIQ AI Coach, the server evaluates available liquidity, monthly income, and fixed commitments—routing queries to Google Gemini or defaulting to local rule-based South African financial models if offline.
+Workflow 2 connects savings pocket transfers (SavingsTab.tsx) with intelligent personal money advice (GuidanceTab.tsx and aiCoachService.ts). First, the application validates that the transfer amount is strictly greater than zero, the source and destination pockets/accounts are distinct, and sufficient funds exist in the originating account. Transfers of R5,000.00 or more automatically engage the BiometricVerifyModal, requiring server-verified step-up authentication via POST /api/auth/verify-step-up (Remote PIN verified against HMAC-SHA256 or live fail-closed facial biometric verification) before proceeding. Once verified and authorized, the system updates the pocket balance and persists the updated state atomically through the authenticated Express API (accountStore.ts, with optional client-side Cloud Firestore sync), triggering a reactive recalculation of dashboard balances. Concurrently, when the client queries the WealthIQ AI Coach, the server evaluates available liquidity, monthly income, and fixed commitments—routing queries to Google Gemini or falling back to deterministic South African financial heuristics when offline.
 
 Figure 5.4: Activity Diagram for Workflow 2 — Savings Pocket Transfer and Online/Offline AI Advice.
 
@@ -563,7 +563,7 @@ Route / URL: /savings (Pockets Grid).
 
 Target Role: Authenticated Retail Clients.
 
-Layout & Wireframe Breakdown: Grid of active pocket cards ("Festive Holiday Cape Town", "House Deposit", "Emergency Rain Shield"), displaying target goals, current balances, visual progress bars, and Round-Up toggles. Right panel features the "Instant Savings Transfer" module with SABRIC step-up notices for transfers ≥ R2,000.
+Layout & Wireframe Breakdown: Grid of active pocket cards ("Festive Holiday Cape Town", "House Deposit", "Emergency Rain Shield"), displaying target goals, current balances, visual progress bars, and Round-Up toggles. Right panel features the "Instant Savings Transfer" module with step-up verification notices for transfers >= R5,000.00.
 
 Functional Requirements: FR-09, FR-04.
 
@@ -726,7 +726,7 @@ WealthIQ's data model comprises nine core relational entities designed to enforc
 
 Entity Relationship Diagram (ERD)
 
-Figure 5.27: Final Data Model — Six Cloud Firestore Document Collections and Local Profile Backup.
+Figure 5.27: Final Data Model — Authoritative Server-Side Atomic JSON Stores (accountStore.ts) and Optional Client Cloud Firestore Mirror.
 
 Comprehensive Data Dictionary
 
@@ -786,7 +786,7 @@ Port Allocation: Port 3000 (Unified Express API Gateway & Vite Frontend), Port 8
 
 ### 6.1 Codebase and Repository Structure
 
-The WealthIQ codebase is organized as an enterprise-grade monorepo containing the React/TypeScript frontend client, the Node.js/Express application gateway, and the specialized Python computer vision inference microservice.
+The WealthIQ codebase is organized as a clean, single-release repository containing the authoritative React/TypeScript frontend client, the hardened Node.js/Express application gateway, synchronized Netlify serverless API handlers, and the dedicated Python computer vision inference microservice.
 
 
 ### 6.2 Implementation of Core Capabilities
@@ -863,7 +863,7 @@ Nodemailer SMTP Mail Relay:
 
 Computer Vision Pipeline & Facial Landmark Architecture
 
-The biometric facial recognition engine is hosted as a dedicated Python 3.12 microservice running Flask, OpenCV, Dlib, and NumPy.
+The biometric facial recognition engine is hosted as a dedicated Python 3.12 microservice running FastAPI/Uvicorn (port 8000), OpenCV, dlib (face_recognition 128-D ResNet-34), and NumPy.
 
 Figure 6.1: Computer Vision & 3D EAR Liveness Inference Flowchart.
 
@@ -936,7 +936,7 @@ Manual Exploratory & Security Testing: Conducted directly against the running we
 
 ### 7.2 Functional and Business-Rule Verification
 
-The formal verification register comprises 31 concrete test cases (TC-01 through TC-31), expanding the initial 25 functional and business-rule checks with 6 direct negative-security, authorization-denial, tokenless-reset refusal, and disk-credential audit scenarios executed automatically via `npm test`:
+The formal verification register comprises 31 concrete test cases (TC-01 through TC-31), expanding the initial 25 functional and business-rule checks with 6 direct negative-security, authorization-denial, tokenless-reset refusal, and disk-credential audit scenarios executed automatically via "npm test":
 
 
 ### 7.3 Non-Functional and Security Verification
@@ -949,7 +949,7 @@ Dashboard Ledger Aggregation Latency: Average 218 ms (Target: < 1,500 ms). Meets
 
 Biometric Landmark & Embedding Inference: Average 842 ms (Target: < 1,200 ms). Meets criterion SC-03.
 
-Chart.js Render Time: Average 85 ms to mount and paint Canvas contexts.
+Interactive SVG Chart Render Time: Average 85 ms to compute scales and render responsive dashboard SVG visualisations.
 
 2. Biometric Anti-Spoofing & Liveness Evaluation (NFR-03, BR-09)
 
@@ -1012,7 +1012,7 @@ In a second terminal window, navigate to the python-backend directory and activa
 
 Step 3: Start the Python Computer Vision Inference Microservice
 
-Launch the FastAPI/Uvicorn facial landmark and liveness inference microservice on port 8000 (note: `npm run dev` also attempts to spawn this service automatically if Python dependencies are installed):
+Launch the FastAPI/Uvicorn facial landmark and liveness inference microservice on port 8000 (note: "npm run dev" also attempts to spawn this service automatically if Python dependencies are installed):
 
 Step 4: Start the WealthIQ Application Gateway & Frontend Dev Server
 
@@ -1065,7 +1065,7 @@ Repository URL: https://github.com/ofentsebatlat/wealthiq-financial-platformhttp
 
 Assessed Branch: main (single authoritative release package in frontend-extension/; legacy apps removed)
 
-Tested Release Commit Hash: 25d79e518f05aa3bd643ab30f2642b667302ffa8
+Tested Release Commit Hash: a774de4305df555b09ea6be6111679f040c6b607
 
 Verification Command: cd frontend-extension && npm test
 
