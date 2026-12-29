@@ -35,6 +35,7 @@ import {
   generateDynamicFinancialInsights,
   generateLocalCoachResponse,
 } from "./src/services/aiCoachService";
+import { isSmtpConfigured, sendTransactionalEmail } from "./src/services/emailService";
 
 dotenv.config();
 
@@ -104,6 +105,7 @@ app.get("/api/health", (_req, res) => {
     status: "ok",
     timestamp: new Date().toISOString(),
     gemini_active: Boolean(getGeminiClient()),
+    smtpConfigured: isSmtpConfigured(),
     stepUpThreshold: HIGH_VALUE_STEP_UP_THRESHOLD,
     authContract: "bearer-hmac-v1",
   });
@@ -989,7 +991,7 @@ app.post("/api/admin/user-status", requireAdmin, (req: AuthenticatedRequest, res
 // 6. AUTHENTICATED SUPPORT & PROOF-OF-PAYMENT SIMULATION ENDPOINTS
 // ============================================================================
 
-app.post("/api/support/message", requireAuth, (req: AuthenticatedRequest, res) => {
+app.post("/api/support/message", requireAuth, async (req: AuthenticatedRequest, res) => {
   const sess = req.authSession!;
   const { category, subject, description, message, preferredContact, callTime, bankReference, userPhone } = req.body || {};
   const desc = description || message || "";
@@ -1004,6 +1006,17 @@ app.post("/api/support/message", requireAuth, (req: AuthenticatedRequest, res) =
   const timeSlot = callTime || "Immediate (Within 15 minutes)";
   const smsAlertText = `WealthIQ Support Alert (Simulated): Your inquiry (${ref}) regarding "${category || "General"}" has been logged.`;
 
+  const emailSubject = `WealthIQ Banker Support Reference: ${ref} — ${subject || `${category || "General"} Inquiry`}`;
+  const emailText = `Dear ${sess.userName},\n\nYour WealthIQ Banker Support inquiry (${ref}) has been logged.\n\nCategory: ${category || "General"}\nPreferred Contact: ${contactMethod} (${timeSlot})\nMessage: ${desc}\n\nThank you for banking with WealthIQ.`;
+  const emailHtml = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:540px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;"><h2 style="margin:0 0 12px;color:#003366;">WealthIQ Banker Support Confirmation</h2><p style="font-size:14px;color:#334155;">Dear <strong>${sess.userName}</strong>, your support inquiry has been received.</p><div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:14px;margin:16px 0;font-size:13px;"><p style="margin:4px 0;"><strong>Reference:</strong> ${ref}</p><p style="margin:4px 0;"><strong>Category:</strong> ${category || "General"}</p><p style="margin:4px 0;"><strong>Contact Method:</strong> ${contactMethod} (${timeSlot})</p><p style="margin:4px 0;"><strong>Details:</strong> ${desc}</p></div><p style="font-size:12px;color:#64748b;">Logged at ${timestamp}.</p></div>`;
+
+  const mailResult = await sendTransactionalEmail({
+    to: sess.userEmail,
+    subject: emailSubject,
+    text: emailText,
+    html: emailHtml,
+  });
+
   accountStore.addSupportMessage({
     id: `msg-${Date.now()}`,
     bankReference: ref,
@@ -1017,10 +1030,10 @@ app.post("/api/support/message", requireAuth, (req: AuthenticatedRequest, res) =
     description: desc,
     preferredContact: contactMethod,
     callTime: timeSlot,
-    status: "Logged (Local Prototype Queue)",
+    status: mailResult.liveSmtpDelivered ? "Dispatched via Live SMTP" : "Logged (Local Prototype Queue)",
     routedTo: "clientcare@wealthiq.co.za",
-    liveSmtpDelivered: false,
-    deliveryMode: "local_simulated_record",
+    liveSmtpDelivered: mailResult.liveSmtpDelivered,
+    deliveryMode: mailResult.mode,
     smsDispatched: false,
     smsStatus: "Simulated local SMS record",
     smsMessage: smsAlertText,
@@ -1028,12 +1041,14 @@ app.post("/api/support/message", requireAuth, (req: AuthenticatedRequest, res) =
 
   return res.json({
     success: true,
-    message: `Your inquiry (${ref}) has been logged in the local support queue.`,
+    message: mailResult.liveSmtpDelivered
+      ? `Your inquiry (${ref}) has been logged and a confirmation email was sent to ${sess.userEmail}.`
+      : `Your inquiry (${ref}) has been logged in the local support queue.`,
     bankReference: ref,
     deliveredTo: "clientcare@wealthiq.co.za",
     clientCopy: sess.userEmail,
-    liveSmtpDelivered: false,
-    deliveryMode: "local_simulated_record",
+    liveSmtpDelivered: mailResult.liveSmtpDelivered,
+    deliveryMode: mailResult.mode,
     smsDispatched: false,
     smsDeliveryStatus: "Simulated Local Record",
     smsMessage: smsAlertText,
@@ -1049,7 +1064,7 @@ app.get("/api/support/messages", requireAuth, (req: AuthenticatedRequest, res) =
   return res.json({ messages });
 });
 
-app.post("/api/support/send-pop", requireAuth, (req: AuthenticatedRequest, res) => {
+app.post("/api/support/send-pop", requireAuth, async (req: AuthenticatedRequest, res) => {
   const sess = req.authSession!;
   const {
     recipientEmail,
@@ -1068,15 +1083,28 @@ app.post("/api/support/send-pop", requireAuth, (req: AuthenticatedRequest, res) 
 
   const timestamp = new Date().toISOString();
   const ref = `POP-${transactionId ? String(transactionId).toUpperCase() : Date.now()}-2026`;
+  const popSubject = subject || `WealthIQ Proof of Payment & Statement (${ref})`;
+  const formattedAmt = Number(transactionAmount || 0).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const popText = body || `WealthIQ Proof of Payment\nReference: ${ref}\nFrom: ${sess.userName} (Account: ${sess.accountNumber})\nAmount: R ${formattedAmt}\nDescription: ${transactionDescription || "Payment"}\nDate: ${timestamp}`;
+  const popHtml = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;"><h2 style="margin:0 0 12px;color:#003366;">WealthIQ Proof of Payment</h2><div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin:16px 0;font-size:14px;"><p style="margin:6px 0;"><strong>Reference:</strong> ${ref}</p><p style="margin:6px 0;"><strong>Payer:</strong> ${sess.userName} (${sess.accountNumber})</p><p style="margin:6px 0;"><strong>Amount:</strong> R ${formattedAmt}</p><p style="margin:6px 0;"><strong>Description:</strong> ${transactionDescription || "Payment"}</p><p style="margin:6px 0;"><strong>Timestamp:</strong> ${timestamp}</p></div>${body ? `<p style="font-size:13px;color:#334155;white-space:pre-wrap;">${String(body).replace(/</g, "&lt;")}</p>` : ""}</div>`;
+
+  const mailResult = await sendTransactionalEmail({
+    to: String(recipientEmail).trim(),
+    cc: ccEmail ? String(ccEmail).trim() : undefined,
+    subject: popSubject,
+    text: popText,
+    html: popHtml,
+  });
+
   const emailRecord = {
     id: `email-${Date.now()}`,
     reference: ref,
     timestamp,
     to: recipientEmail,
     cc: ccEmail || undefined,
-    from: "notifications@wealthiq.co.za",
+    from: mailResult.from,
     userEmail: sess.userEmail,
-    subject: subject || `WealthIQ Proof of Payment & Statement (${ref})`,
+    subject: popSubject,
     body: body || "",
     senderName: sess.userName,
     senderAccount: sess.accountNumber,
@@ -1085,21 +1113,25 @@ app.post("/api/support/send-pop", requireAuth, (req: AuthenticatedRequest, res) 
     attachments: attachments || [
       { name: `WealthIQ_POP_${transactionId || "tx"}.pdf`, type: "application/pdf" },
     ],
-    liveSmtpDelivered: false,
-    deliveryMode: "local_simulated_record",
-    deliveryStatus: "Recorded Locally (Simulated Dispatch — No Live SMTP)",
+    liveSmtpDelivered: mailResult.liveSmtpDelivered,
+    deliveryMode: mailResult.mode,
+    deliveryStatus: mailResult.liveSmtpDelivered
+      ? "Delivered via Live SMTP"
+      : "Recorded Locally (Simulated Dispatch — No Live SMTP)",
   };
 
   accountStore.addSentEmail(emailRecord);
 
   return res.json({
     success: true,
-    message: `Proof of Payment record (${ref}) logged locally for ${recipientEmail} (simulated dispatch; configure SMTP for live email transmission).`,
+    message: mailResult.liveSmtpDelivered
+      ? `Proof of Payment (${ref}) sent via live SMTP to ${recipientEmail}.`
+      : `Proof of Payment record (${ref}) logged locally for ${recipientEmail} (simulated dispatch; configure SMTP for live email transmission).`,
     reference: ref,
     deliveredTo: recipientEmail,
     ccDeliveredTo: ccEmail || null,
-    liveSmtpDelivered: false,
-    deliveryMode: "local_simulated_record",
+    liveSmtpDelivered: mailResult.liveSmtpDelivered,
+    deliveryMode: mailResult.mode,
     timestamp,
     attachmentsCount: (emailRecord.attachments || []).length,
   });

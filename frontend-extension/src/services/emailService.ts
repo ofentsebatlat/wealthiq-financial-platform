@@ -61,6 +61,39 @@ export function buildOtpEmailContent(otp: string) {
   return { subject, text, html };
 }
 
+export interface SendTransactionalEmailOptions {
+  to: string;
+  cc?: string;
+  subject: string;
+  text: string;
+  html: string;
+}
+
+export interface TransactionalEmailResult {
+  delivered: boolean;
+  liveSmtpDelivered: boolean;
+  mode: "smtp" | "local_simulated_record";
+  messageId: string;
+  from: string;
+  to: string;
+  error?: string;
+}
+
+/**
+ * Returns true when live SMTP credentials (e.g. Gmail + 16-char App Password)
+ * are configured in environment variables and tests are not running.
+ */
+export function isSmtpConfigured(): boolean {
+  const user = (process.env.EMAIL_USER || "").trim();
+  const pass = (process.env.EMAIL_PASS || "").replace(/\s+/g, "");
+  return (
+    !process.env.VITEST &&
+    Boolean(user && pass) &&
+    user !== "your-email@gmail.com" &&
+    pass !== "your-16-char-app-password"
+  );
+}
+
 /**
  * Creates a Nodemailer transporter using environment variables:
  * EMAIL_HOST, EMAIL_PORT, EMAIL_USER, EMAIL_PASS, EMAIL_FROM.
@@ -75,18 +108,16 @@ function createMailTransporter(): {
   const user = (process.env.EMAIL_USER || "").trim();
   const pass = (process.env.EMAIL_PASS || "").replace(/\s+/g, "");
 
-  const hasValidSmtp =
-    !process.env.VITEST &&
-    Boolean(user && pass) &&
-    user !== "your-email@gmail.com" &&
-    pass !== "your-16-char-app-password";
-
-  if (hasValidSmtp) {
+  if (isSmtpConfigured()) {
     const transporter = nodemailer.createTransport({
       host,
       port,
       secure: port === 465,
+      ...(port !== 465 ? { requireTLS: true } : {}),
       auth: { user, pass },
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 12000,
     });
     return { transporter, isLiveSmtp: true };
   }
@@ -96,6 +127,62 @@ function createMailTransporter(): {
     jsonTransport: true,
   });
   return { transporter, isLiveSmtp: false };
+}
+
+/**
+ * Dispatches a general transactional email (Proof of Payment, Support Confirmation)
+ * via Gmail / configured SMTP when available, or returns a local simulated record fallback.
+ */
+export async function sendTransactionalEmail(
+  options: SendTransactionalEmailOptions
+): Promise<TransactionalEmailResult> {
+  const fromAddress =
+    process.env.EMAIL_FROM ||
+    (process.env.EMAIL_USER
+      ? `"WealthIQ Banking" <${process.env.EMAIL_USER}>`
+      : `"WealthIQ Banking" <notifications@wealthiq.co.za>`);
+
+  const { transporter, isLiveSmtp } = createMailTransporter();
+  if (isLiveSmtp) {
+    try {
+      const info = await transporter.sendMail({
+        from: fromAddress,
+        to: options.to,
+        ...(options.cc ? { cc: options.cc } : {}),
+        subject: options.subject,
+        text: options.text,
+        html: options.html,
+      });
+      return {
+        delivered: true,
+        liveSmtpDelivered: true,
+        mode: "smtp",
+        messageId: info.messageId || `wiq-mail-${Date.now()}`,
+        from: fromAddress,
+        to: options.to,
+      };
+    } catch (err: any) {
+      console.warn("[WealthIQ Email] Live SMTP transactional send failed:", err?.message);
+      return {
+        delivered: false,
+        liveSmtpDelivered: false,
+        mode: "local_simulated_record",
+        messageId: `sim-${Date.now()}`,
+        from: fromAddress,
+        to: options.to,
+        error: err?.message || "SMTP_DELIVERY_FAILED",
+      };
+    }
+  }
+
+  return {
+    delivered: false,
+    liveSmtpDelivered: false,
+    mode: "local_simulated_record",
+    messageId: `sim-${Date.now()}`,
+    from: fromAddress,
+    to: options.to,
+  };
 }
 
 export async function sendOtpEmail(options: SendOtpEmailOptions): Promise<DispatchedEmailResult> {

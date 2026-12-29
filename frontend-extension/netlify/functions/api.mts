@@ -1,7 +1,102 @@
 import type { Context } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
 import crypto from "crypto";
+import nodemailer from "nodemailer";
 import { GoogleGenAI } from "@google/genai";
+
+function getEnv(key: string): string {
+  try {
+    const netlifyEnv = (globalThis as any).Netlify?.env?.get?.(key);
+    if (typeof netlifyEnv === "string" && netlifyEnv.trim()) {
+      return netlifyEnv.trim();
+    }
+  } catch {}
+  return (process.env[key] || "").trim();
+}
+
+function isSmtpConfigured(): boolean {
+  const user = getEnv("EMAIL_USER");
+  const pass = getEnv("EMAIL_PASS").replace(/\s+/g, "");
+  return (
+    Boolean(user && pass) &&
+    user !== "your-email@gmail.com" &&
+    pass !== "your-16-char-app-password"
+  );
+}
+
+async function sendSmtpEmail(options: {
+  to: string;
+  cc?: string;
+  subject: string;
+  text: string;
+  html: string;
+}): Promise<{ liveSmtpDelivered: boolean; transportMode: "smtp" | "serverless_fallback"; from: string; error?: string }> {
+  const user = getEnv("EMAIL_USER");
+  const pass = getEnv("EMAIL_PASS").replace(/\s+/g, "");
+  const host = getEnv("EMAIL_HOST") || "smtp.gmail.com";
+  const portRaw = getEnv("EMAIL_PORT");
+  // Default to 465 (implicit SSL) for Gmail in serverless functions; honor explicit 587/STARTTLS too
+  const port = portRaw ? parseInt(portRaw, 10) : 465;
+  const from =
+    getEnv("EMAIL_FROM") ||
+    (user ? `"WealthIQ Security" <${user}>` : `"WealthIQ Security" <security@wealthiq.co.za>`);
+
+  if (!isSmtpConfigured()) {
+    return { liveSmtpDelivered: false, transportMode: "serverless_fallback", from };
+  }
+
+  try {
+    const transporter = nodemailer.createTransport({
+      host,
+      port,
+      secure: port === 465,
+      ...(port !== 465 ? { requireTLS: true } : {}),
+      auth: { user, pass },
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 12000,
+    });
+
+    await transporter.sendMail({
+      from,
+      to: options.to,
+      ...(options.cc ? { cc: options.cc } : {}),
+      subject: options.subject,
+      text: options.text,
+      html: options.html,
+    });
+
+    return { liveSmtpDelivered: true, transportMode: "smtp", from };
+  } catch (err: any) {
+    console.error("[WealthIQ Netlify SMTP] Delivery failed:", err?.message || err);
+    return {
+      liveSmtpDelivered: false,
+      transportMode: "serverless_fallback",
+      from,
+      error: err?.message || "SMTP_DELIVERY_FAILED",
+    };
+  }
+}
+
+function buildOtpEmail(otp: string) {
+  const subject = "Your WealthIQ security code";
+  const text = `Your Global One Remote Banking verification code is: ${otp}. This code expires in 5 minutes. Never share it with anyone, including bank staff. If you did not request this, ignore this email and contact support.`;
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px; color: #0f172a;">
+      <h2 style="margin: 0 0 12px 0; font-size: 18px; color: #003366;">WealthIQ Global One Remote Banking Reset</h2>
+      <p style="font-size: 14px; line-height: 1.6; color: #334155;">
+        Your Global One Remote Banking verification code is:
+      </p>
+      <div style="margin: 16px 0; padding: 14px 20px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; font-family: monospace; font-size: 24px; font-weight: 700; letter-spacing: 6px; text-align: center; color: #0f172a;">
+        ${otp}
+      </div>
+      <p style="font-size: 13px; line-height: 1.5; color: #475569;">
+        This code expires in <strong>5 minutes</strong>. Never share it with anyone, including bank staff. If you did not request this, ignore this email and contact support on 078 697 6181.
+      </p>
+    </div>
+  `.trim();
+  return { subject, text, html };
+}
 
 const OTP_TTL_MS = 5 * 60 * 1000;
 const RESET_TOKEN_TTL_MS = 10 * 60 * 1000;
@@ -13,7 +108,7 @@ const HIGH_VALUE_STEP_UP_THRESHOLD = 5000;
 const DEFAULT_FALLBACK_SECRET = "wealthiq-netlify-hmac-secret-configure-env-9f8e7d6c5b4a3210";
 
 function getSecret(): string {
-  const s = (process.env.SESSION_SECRET || process.env.OTP_SECRET || "").trim();
+  const s = getEnv("SESSION_SECRET") || getEnv("OTP_SECRET");
   return s.length >= 16 ? s : DEFAULT_FALLBACK_SECRET;
 }
 
@@ -312,7 +407,8 @@ export default async (req: Request, _context: Context) => {
     return jsonResponse({
       status: "ok",
       timestamp: new Date().toISOString(),
-      gemini_active: Boolean((process.env.GEMINI_API_KEY || "").trim()),
+      gemini_active: Boolean(getEnv("GEMINI_API_KEY")),
+      smtpConfigured: isSmtpConfigured(),
       stepUpThreshold: HIGH_VALUE_STEP_UP_THRESHOLD,
       authContract: "bearer-hmac-v1",
       mode: "netlify-functions",
@@ -578,6 +674,10 @@ export default async (req: Request, _context: Context) => {
     state.otps[cleanEmail] = { hash: hashOtp(otp), createdAt: Date.now(), expiresAt, attempts: 0, used: false };
     state.lastOtpReq[cleanEmail] = Date.now();
     await saveState(state);
+
+    const { subject, text, html } = buildOtpEmail(otp);
+    const mailRes = await sendSmtpEmail({ to: cleanEmail, subject, text, html });
+
     return jsonResponse({
       ok: true,
       success: true,
@@ -585,9 +685,11 @@ export default async (req: Request, _context: Context) => {
       maskedEmail: maskEmail(cleanEmail),
       resendCooldownSeconds: 60,
       deliveryMode: "email",
-      transportMode: "serverless_fallback",
-      liveSmtpDelivered: false,
-      message: "Security OTP generated (serverless fallback transport — configure SMTP for live external delivery).",
+      transportMode: mailRes.transportMode,
+      liveSmtpDelivered: mailRes.liveSmtpDelivered,
+      message: mailRes.liveSmtpDelivered
+        ? `A 6-digit security code has been emailed to ${maskEmail(cleanEmail)}.`
+        : "Security OTP generated (serverless fallback — set EMAIL_USER & EMAIL_PASS in Netlify Environment Variables for live Gmail delivery).",
     });
   }
 
@@ -693,36 +795,112 @@ export default async (req: Request, _context: Context) => {
   if (route === "/api/support/message" && method === "POST") {
     const err = requireAuthCheck();
     if (err) return err;
-    const ref = `CAS-${Math.floor(10000 + Math.random() * 90000)}-WIQ`;
+    const desc = String(body.description || body.message || "").trim();
+    if (!desc) return jsonResponse({ success: false, message: "Message description is required." }, 400);
+    const ref = body.bankReference || `CAS-${Math.floor(10000 + Math.random() * 90000)}-WIQ`;
+    const timestamp = new Date().toISOString();
+    const category = body.category || "General";
+    const subject = body.subject || `${category} Inquiry`;
+
+    const mailRes = await sendSmtpEmail({
+      to: authSession!.userEmail,
+      subject: `WealthIQ Banker Support Reference: ${ref} — ${subject}`,
+      text: `Dear ${authSession!.userName},\n\nYour WealthIQ Banker Support inquiry (${ref}) has been received.\nCategory: ${category}\nDetails: ${desc}\n\nLogged at ${timestamp}.`,
+      html: `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:540px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;"><h2 style="margin:0 0 12px;color:#003366;">WealthIQ Banker Support Confirmation</h2><p style="font-size:14px;color:#334155;">Dear <strong>${authSession!.userName}</strong>, your support inquiry has been received.</p><div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:14px;margin:16px 0;font-size:13px;"><p style="margin:4px 0;"><strong>Reference:</strong> ${ref}</p><p style="margin:4px 0;"><strong>Category:</strong> ${category}</p><p style="margin:4px 0;"><strong>Details:</strong> ${desc.replace(/</g, "&lt;")}</p></div><p style="font-size:12px;color:#64748b;">Logged at ${timestamp}.</p></div>`,
+    });
+
     state.messages.unshift({
       id: `msg-${Date.now()}`,
       bankReference: ref,
-      timestamp: new Date().toISOString(),
+      timestamp,
       userName: authSession!.userName,
       userEmail: authSession!.userEmail,
-      description: body.description || body.message || "",
-      deliveryMode: "local_simulated_record",
-      liveSmtpDelivered: false,
+      category,
+      subject,
+      description: desc,
+      deliveryMode: mailRes.liveSmtpDelivered ? "smtp" : "local_simulated_record",
+      liveSmtpDelivered: mailRes.liveSmtpDelivered,
     });
     await saveState(state);
-    return jsonResponse({ success: true, bankReference: ref, deliveryMode: "local_simulated_record", liveSmtpDelivered: false, message: `Inquiry (${ref}) recorded in local support queue.` });
+    return jsonResponse({
+      success: true,
+      bankReference: ref,
+      clientCopy: authSession!.userEmail,
+      deliveryMode: mailRes.liveSmtpDelivered ? "smtp" : "local_simulated_record",
+      liveSmtpDelivered: mailRes.liveSmtpDelivered,
+      timestamp,
+      message: mailRes.liveSmtpDelivered
+        ? `Inquiry (${ref}) logged and confirmation emailed to ${authSession!.userEmail}.`
+        : `Inquiry (${ref}) recorded in local support queue.`,
+    });
+  }
+
+  if (route === "/api/support/messages" && method === "GET") {
+    const err = requireAuthCheck();
+    if (err) return err;
+    const messages = authSession!.role === "admin"
+      ? state.messages
+      : state.messages.filter((m: any) => String(m.userEmail || "").toLowerCase() === authSession!.userEmail.toLowerCase());
+    return jsonResponse({ messages });
   }
 
   if (route === "/api/support/send-pop" && method === "POST") {
     const err = requireAuthCheck();
     if (err) return err;
-    const ref = `POP-${Date.now()}-2026`;
+    const recipientEmail = String(body.recipientEmail || "").trim();
+    if (!recipientEmail || !/^\S+@\S+\.\S+$/.test(recipientEmail)) {
+      return jsonResponse({ success: false, message: "A valid recipient email is required." }, 400);
+    }
+    const ref = `POP-${body.transactionId ? String(body.transactionId).toUpperCase() : Date.now()}-2026`;
+    const timestamp = new Date().toISOString();
+    const popSubject = body.subject || `WealthIQ Proof of Payment & Statement (${ref})`;
+    const formattedAmt = Number(body.transactionAmount || 0).toLocaleString("en-ZA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const desc = body.transactionDescription || "Payment";
+    const popText = body.body || `WealthIQ Proof of Payment\nReference: ${ref}\nFrom: ${authSession!.userName} (Account: ${authSession!.accountNumber})\nAmount: R ${formattedAmt}\nDescription: ${desc}\nDate: ${timestamp}`;
+    const popHtml = `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;color:#0f172a;"><h2 style="margin:0 0 12px;color:#003366;">WealthIQ Proof of Payment</h2><div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:16px;margin:16px 0;font-size:14px;"><p style="margin:6px 0;"><strong>Reference:</strong> ${ref}</p><p style="margin:6px 0;"><strong>Payer:</strong> ${authSession!.userName} (${authSession!.accountNumber})</p><p style="margin:6px 0;"><strong>Amount:</strong> R ${formattedAmt}</p><p style="margin:6px 0;"><strong>Description:</strong> ${desc}</p><p style="margin:6px 0;"><strong>Timestamp:</strong> ${timestamp}</p></div>${body.body ? `<p style="font-size:13px;color:#334155;white-space:pre-wrap;">${String(body.body).replace(/</g, "&lt;")}</p>` : ""}</div>`;
+
+    const mailRes = await sendSmtpEmail({
+      to: recipientEmail,
+      cc: body.ccEmail ? String(body.ccEmail).trim() : undefined,
+      subject: popSubject,
+      text: popText,
+      html: popHtml,
+    });
+
     state.emails.unshift({
       id: `email-${Date.now()}`,
       reference: ref,
-      timestamp: new Date().toISOString(),
-      to: body.recipientEmail,
+      timestamp,
+      to: recipientEmail,
+      cc: body.ccEmail || undefined,
+      from: mailRes.from,
       userEmail: authSession!.userEmail,
-      deliveryMode: "local_simulated_record",
-      liveSmtpDelivered: false,
+      subject: popSubject,
+      deliveryMode: mailRes.liveSmtpDelivered ? "smtp" : "local_simulated_record",
+      liveSmtpDelivered: mailRes.liveSmtpDelivered,
     });
     await saveState(state);
-    return jsonResponse({ success: true, reference: ref, deliveredTo: body.recipientEmail, deliveryMode: "local_simulated_record", liveSmtpDelivered: false, message: `POP record (${ref}) logged locally (simulated dispatch).` });
+    return jsonResponse({
+      success: true,
+      reference: ref,
+      deliveredTo: recipientEmail,
+      ccDeliveredTo: body.ccEmail || null,
+      deliveryMode: mailRes.liveSmtpDelivered ? "smtp" : "local_simulated_record",
+      liveSmtpDelivered: mailRes.liveSmtpDelivered,
+      timestamp,
+      message: mailRes.liveSmtpDelivered
+        ? `Proof of Payment (${ref}) emailed via live SMTP to ${recipientEmail}.`
+        : `POP record (${ref}) logged locally (configure EMAIL_USER & EMAIL_PASS in Netlify for live Gmail delivery).`,
+    });
+  }
+
+  if (route === "/api/support/emails" && method === "GET") {
+    const err = requireAuthCheck();
+    if (err) return err;
+    const emails = authSession!.role === "admin"
+      ? state.emails
+      : state.emails.filter((e: any) => String(e.userEmail || "").toLowerCase() === authSession!.userEmail.toLowerCase());
+    return jsonResponse({ emails });
   }
 
   if (route === "/api/gemini/insights" && method === "POST") {
